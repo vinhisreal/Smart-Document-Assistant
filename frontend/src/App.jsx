@@ -100,25 +100,30 @@ export default function App() {
       sendMessage();
     }
   };
-const handleNewChat = async () => {
-    if (!window.confirm("Bắt đầu cuộc trò chuyện mới? \nCẢNH BÁO: Tất cả file và lịch sử chat sẽ bị xóa sạch.")) return;
-    
+  const handleNewChat = async () => {
+    if (
+      !window.confirm(
+        "Bắt đầu cuộc trò chuyện mới? \nCẢNH BÁO: Tất cả file và lịch sử chat sẽ bị xóa sạch."
+      )
+    )
+      return;
+
+    setLoading(true);
     try {
-        await axios.delete(`${API_BASE}/reset`);
-        
-        setMessages([
-          {
-            role: "assistant",
-            text: "Xin chào! Hệ thống đã được làm mới. Hãy upload tài liệu để bắt đầu.",
-          },
-        ]);
-        setQuery("");
-        fetchFiles(); 
-        
+      await axios.delete(`${API_BASE}/reset`);
+
+      setMessages([
+        {
+          role: "assistant",
+          text: "Xin chào! Hệ thống đã được làm mới. Hãy upload tài liệu để bắt đầu.",
+        },
+      ]);
+      setQuery("");
+      fetchFiles();
     } catch (err) {
-        console.error("Lỗi reset:", err);
+      console.error("Lỗi reset:", err);
     } finally {
-        setLoading(false);
+      setLoading(false);
     }
   };
 
@@ -143,7 +148,15 @@ const handleNewChat = async () => {
             <p className="text-xs font-bold text-gray-500 mb-2 uppercase tracking-wider pl-2">
               Tài liệu
             </p>
-            <UploadBox onUploadSuccess={fetchFiles} />
+            <UploadBox
+              onUploadSuccess={fetchFiles}
+              onError={(msg) =>
+                setMessages((prev) => [
+                  ...prev,
+                  { role: "assistant", text: `⚠️ ${msg}` },
+                ])
+              }
+            />
           </div>
 
           {/* Danh sách file */}
