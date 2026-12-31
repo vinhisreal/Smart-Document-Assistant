@@ -95,7 +95,7 @@ class RAGService:
         await db.commit()
         
         if res.rowcount == 0:
-            return "File not found in DB"
+            return None
 
         docstore = self.vector_db.docstore._dict
         ids_to_delete = [k for k, v in docstore.items() if v.metadata.get("source") == doc_id]

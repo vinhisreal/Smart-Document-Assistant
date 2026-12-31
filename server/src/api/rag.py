@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database import get_db
@@ -24,8 +24,14 @@ def get_rag_service() -> RAGService:
 async def ingest_pdf(
     file: UploadFile = File(...),
     service: RAGService = Depends(get_rag_service),
-    db: AsyncSession = Depends(get_db) 
+    db: AsyncSession = Depends(get_db),
 ):
+    filename = (file.filename or "").lower()
+    if not filename.endswith(".pdf") and file.content_type != "application/pdf":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Chỉ hỗ trợ định dạng file PDF.",
+        )
     return await service.ingest_file(file, db)
 
 @router.get("/files", response_model=ListFilesResponse)
@@ -45,7 +51,13 @@ async def chat_document(
     service: RAGService = Depends(get_rag_service),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await service.chat(request.query, db)
+    query = request.query.strip()
+    if not query:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Câu hỏi không được để trống.",
+        )
+    result = await service.chat(query, db)
     return ChatResponse(
         answer=result["answer"],
         sources=result["sources"],
@@ -61,6 +73,11 @@ async def delete_document(
     db: AsyncSession = Depends(get_db),
 ):
     message = await service.delete_file(doc_id, db)
+    if message is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Không tìm thấy tài liệu {doc_id}.",
+        )
     return DeleteResponse(message=message)
 
 
