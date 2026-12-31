@@ -11,24 +11,52 @@ import {
   StopCircle,
   Trash2,
   FileText,
-} from "lucide-react"; 
+  Copy,
+  Check,
+  ChevronDown,
+  ChevronUp,
+} from "lucide-react";
 import UploadBox from "./components/UploadBox";
 
 const API_BASE =
   import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1/rag";
+const STORAGE_KEY = "docubot_messages_v1";
+const INITIAL_MESSAGE = {
+  role: "assistant",
+  text: "Xin chào! Tôi là AI trợ lý tài liệu. Bạn cần giúp gì hôm nay?",
+};
+
+const loadSavedMessages = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch (err) {
+    console.error("Lỗi đọc lịch sử chat:", err);
+  }
+  return [INITIAL_MESSAGE];
+};
 
 export default function App() {
   const [query, setQuery] = useState("");
-  const [messages, setMessages] = useState([
-    {
-      role: "assistant",
-      text: "Xin chào! Tôi là AI trợ lý tài liệu. Bạn cần giúp gì hôm nay?",
-    },
-  ]);
+  const [messages, setMessages] = useState(loadSavedMessages);
   const [isLoading, setLoading] = useState(false);
   const [isSidebarOpen, setSidebarOpen] = useState(true);
   const [files, setFiles] = useState([]);
+  const [copiedIdx, setCopiedIdx] = useState(null);
+  const [expandedCitation, setExpandedCitation] = useState(null);
   const messagesEndRef = useRef(null);
+  const abortControllerRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
+    } catch (err) {
+      console.error("Lỗi lưu lịch sử chat:", err);
+    }
+  }, [messages]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -59,39 +87,125 @@ export default function App() {
     }
   };
 
-  const sendMessage = async () => {
-    if (!query.trim()) return;
+  const handleCopy = async (text, idx) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx(null), 2000);
+    } catch (err) {
+      console.error("Lỗi copy:", err);
+    }
+  };
 
-    const newMessage = { role: "user", text: query };
-    setMessages((prev) => [...prev, newMessage]);
+  const stopGenerating = () => {
+    abortControllerRef.current?.abort();
+  };
+
+  const sendMessage = async () => {
+    const trimmedQuery = query.trim();
+    if (!trimmedQuery || isLoading) return;
+
+    const historyPayload = messages
+      .slice(1)
+      .filter((m) => m.text && !m.text.startsWith("⚠️"))
+      .slice(-8)
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    const userMessage = { role: "user", text: trimmedQuery };
+    setMessages((prev) => [
+      ...prev,
+      userMessage,
+      { role: "assistant", text: "", sources: [], citations: [] },
+    ]);
     setQuery("");
     setLoading(true);
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
-      const res = await axios.post(`${API_BASE}/chat`, {
-        query: newMessage.text,
+      const response = await fetch(`${API_BASE}/chat/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: trimmedQuery, history: historyPayload }),
+        signal: controller.signal,
       });
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: res.data.answer,
-          sources: res.data.sources, 
-        },
-      ]);
-    } catch (err) {
-      console.error("Lỗi gửi tin nhắn:", err);
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: "⚠️ Xin lỗi, có lỗi xảy ra khi kết nối server.",
-        },
-      ]);
-    }
+      if (!response.ok || !response.body) {
+        throw new Error(`HTTP ${response.status}`);
+      }
 
-    setLoading(false);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() || "";
+
+        for (const event of events) {
+          const line = event
+            .split("\n")
+            .find((l) => l.startsWith("data: "));
+          if (!line) continue;
+
+          const payload = JSON.parse(line.slice(6));
+          if (payload.type === "sources") {
+            setMessages((prev) => {
+              const updated = [...prev];
+              const last = updated[updated.length - 1];
+              updated[updated.length - 1] = {
+                ...last,
+                sources: payload.sources || [],
+                citations: payload.citations || [],
+              };
+              return updated;
+            });
+          } else if (payload.type === "token") {
+            setMessages((prev) => {
+              const updated = [...prev];
+              const last = updated[updated.length - 1];
+              updated[updated.length - 1] = {
+                ...last,
+                text: `${last.text}${payload.content}`,
+              };
+              return updated;
+            });
+          }
+        }
+      }
+    } catch (err) {
+      if (err.name === "AbortError") {
+        setMessages((prev) => {
+          const updated = [...prev];
+          const last = updated[updated.length - 1];
+          if (!last.text) {
+            updated[updated.length - 1] = {
+              ...last,
+              text: "Đã dừng tạo câu trả lời.",
+            };
+          }
+          return updated;
+        });
+      } else {
+        console.error("Lỗi gửi tin nhắn:", err);
+        setMessages((prev) => {
+          const updated = [...prev];
+          updated[updated.length - 1] = {
+            role: "assistant",
+            text: "⚠️ Xin lỗi, có lỗi xảy ra khi kết nối server.",
+          };
+          return updated;
+        });
+      }
+    } finally {
+      abortControllerRef.current = null;
+      setLoading(false);
+    }
   };
 
   const handleKeyDown = (e) => {
@@ -112,12 +226,15 @@ export default function App() {
     try {
       await axios.delete(`${API_BASE}/reset`);
 
-      setMessages([
+      const resetMessages = [
         {
           role: "assistant",
           text: "Xin chào! Hệ thống đã được làm mới. Hãy upload tài liệu để bắt đầu.",
         },
-      ]);
+      ];
+      localStorage.removeItem(STORAGE_KEY);
+      setMessages(resetMessages);
+      setExpandedCitation(null);
       setQuery("");
       fetchFiles();
     } catch (err) {
@@ -242,29 +359,102 @@ export default function App() {
                 >
                   <div className="prose prose-invert prose-p:leading-relaxed prose-pre:bg-[#1E1F20] prose-pre:rounded-lg max-w-none">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {msg.text}
+                      {msg.text || (isLoading && idx === messages.length - 1 ? "..." : "")}
                     </ReactMarkdown>
                   </div>
 
-                  {/* NGUỒN THAM KHẢO */}
+                  {/* NÚT COPY */}
+                  {msg.role === "assistant" && msg.text && idx > 0 && (
+                    <div className="mt-2 flex items-center gap-2">
+                      <button
+                        onClick={() => handleCopy(msg.text, idx)}
+                        className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-gray-200 transition-colors py-1 px-2 rounded hover:bg-[#1E1F20]"
+                        title="Sao chép câu trả lời"
+                      >
+                        {copiedIdx === idx ? (
+                          <>
+                            <Check size={12} className="text-green-400" />
+                            <span className="text-green-400">Đã sao chép</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={12} />
+                            <span>Sao chép</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* NGUỒN THAM KHẢO & TRÍCH DẪN CHI TIẾT */}
                   {msg.role === "assistant" &&
-                    msg.sources &&
-                    msg.sources.length > 0 && (
+                    ((msg.citations && msg.citations.length > 0) ||
+                      (msg.sources && msg.sources.length > 0)) && (
                       <div className="mt-3 pt-3 border-t border-gray-800/50">
                         <p className="text-[10px] text-gray-500 font-bold mb-2 uppercase tracking-wider flex items-center gap-1">
                           <Sparkles size={10} /> Nguồn tham khảo:
                         </p>
                         <div className="flex flex-wrap gap-2">
-                          {msg.sources.map((src, i) => (
-                            <span
-                              key={i}
-                              className="text-[10px] bg-[#1E1F20] text-blue-400 px-2 py-1 rounded border border-gray-700/50 hover:border-blue-500/50 transition-colors cursor-default truncate max-w-[200px]"
-                              title={src}
-                            >
-                              📄 {src}
-                            </span>
-                          ))}
+                          {msg.citations && msg.citations.length > 0
+                            ? msg.citations.map((cit, i) => {
+                                const citKey = `${idx}-${i}`;
+                                const isOpen = expandedCitation === citKey;
+                                return (
+                                  <button
+                                    key={i}
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedCitation(isOpen ? null : citKey)
+                                    }
+                                    className={`inline-flex items-center gap-1 text-[10px] bg-[#1E1F20] text-blue-400 px-2 py-1 rounded border transition-colors ${
+                                      isOpen
+                                        ? "border-blue-500 bg-blue-500/10"
+                                        : "border-gray-700/50 hover:border-blue-500/50"
+                                    }`}
+                                    title="Nhấn để xem đoạn trích gốc"
+                                  >
+                                    <span>
+                                      📄 {cit.filename}
+                                      {cit.page ? ` · Trang ${cit.page}` : ""}
+                                    </span>
+                                    {isOpen ? (
+                                      <ChevronUp size={10} />
+                                    ) : (
+                                      <ChevronDown size={10} />
+                                    )}
+                                  </button>
+                                );
+                              })
+                            : msg.sources.map((src, i) => (
+                                <span
+                                  key={i}
+                                  className="text-[10px] bg-[#1E1F20] text-blue-400 px-2 py-1 rounded border border-gray-700/50 truncate max-w-[200px]"
+                                  title={src}
+                                >
+                                  📄 {src}
+                                </span>
+                              ))}
                         </div>
+
+                        {msg.citations &&
+                          msg.citations.map((cit, i) => {
+                            const citKey = `${idx}-${i}`;
+                            if (expandedCitation !== citKey) return null;
+                            return (
+                              <div
+                                key={citKey}
+                                className="mt-2 p-3 rounded-lg bg-[#1E1F20] border border-gray-700/60 text-xs text-gray-300 leading-relaxed"
+                              >
+                                <p className="text-[10px] text-blue-400 font-semibold mb-1">
+                                  {cit.filename}
+                                  {cit.page ? ` — Trang ${cit.page}` : ""}
+                                </p>
+                                <p className="italic text-gray-400">
+                                  "{cit.snippet}"
+                                </p>
+                              </div>
+                            );
+                          })}
                       </div>
                     )}
                 </div>
@@ -311,13 +501,16 @@ export default function App() {
               autoFocus
             />
             <button
-              onClick={sendMessage}
-              disabled={!query.trim() || isLoading}
+              onClick={isLoading ? stopGenerating : sendMessage}
+              disabled={!isLoading && !query.trim()}
               className={`ml-2 p-2 rounded-full transition-all ${
-                query.trim()
+                isLoading
+                  ? "bg-red-500/20 text-red-400 hover:bg-red-500/30"
+                  : query.trim()
                   ? "bg-white text-black hover:bg-gray-200"
                   : "bg-transparent text-gray-500 cursor-not-allowed"
               }`}
+              title={isLoading ? "Dừng trả lời" : "Gửi câu hỏi"}
             >
               {isLoading ? <StopCircle size={20} /> : <Send size={20} />}
             </button>
