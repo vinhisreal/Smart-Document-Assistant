@@ -8,7 +8,7 @@ class ChatResponse(BaseModel):
     answer: str
     sources: List[str] = []
     topic: str | None = None
-    topic_changed: bool | None=None
+    topic_changed: bool | None = None
 
 class DocumentInfo(BaseModel):
     id: str

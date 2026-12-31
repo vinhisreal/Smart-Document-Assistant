@@ -14,7 +14,8 @@ import {
 } from "lucide-react"; 
 import UploadBox from "./components/UploadBox";
 
-const API_BASE = "http://127.0.0.1:8000/api/v1/rag";
+const API_BASE =
+  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1/rag";
 
 export default function App() {
   const [query, setQuery] = useState("");
@@ -80,7 +81,7 @@ export default function App() {
         },
       ]);
     } catch (err) {
-      console.log(err);
+      console.error("Lỗi gửi tin nhắn:", err);
       setMessages((prev) => [
         ...prev,
         {
@@ -131,7 +132,7 @@ const handleNewChat = async () => {
       >
         <div className="p-4 flex flex-col h-full">
           <div
-            onClick={() => handleNewChat([])}
+            onClick={handleNewChat}
             className="flex items-center gap-3 bg-[#282A2C] hover:bg-[#37393B] p-3 rounded-full cursor-pointer transition-colors mb-6 text-sm font-medium text-gray-300 select-none"
           >
             <Plus size={18} />

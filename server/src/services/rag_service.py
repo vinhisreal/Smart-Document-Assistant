@@ -50,36 +50,39 @@ class RAGService:
 
     async def ingest_file(self, file: UploadFile, db: AsyncSession):
         doc_id = str(uuid.uuid4())
-        
-        new_doc = Document(id=doc_id, filename=file.filename)
-        db.add(new_doc)
-        await db.commit()
+        safe_filename = os.path.basename(file.filename or "document.pdf")
+        temp_path = f"temp_{doc_id}_{safe_filename}"
 
-        temp = f"temp_{file.filename}"
-        with open(temp, "wb") as f:
+        with open(temp_path, "wb") as f:
             shutil.copyfileobj(file.file, f)
 
         try:
-            loader = PyPDFLoader(temp)
+            loader = PyPDFLoader(temp_path)
             docs = loader.load()
             splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
             splits = splitter.split_documents(docs)
 
             for s in splits:
                 s.metadata["source"] = doc_id
-                s.metadata["original_name"] = file.filename
+                s.metadata["original_name"] = safe_filename
 
-            self.vector_db.add_documents(splits)
-            self.vector_db.save_local(FAISS_INDEX_PATH)
+            if splits:
+                self.vector_db.add_documents(splits)
+                self.vector_db.save_local(FAISS_INDEX_PATH)
+
+            new_doc = Document(id=doc_id, filename=safe_filename)
+            db.add(new_doc)
+            await db.commit()
 
             return {
                 "id": doc_id,
-                "filename": file.filename,
+                "filename": safe_filename,
                 "chunks_count": len(splits),
-                "message": "OK"
+                "message": "OK",
             }
         finally:
-            if os.path.exists(temp): os.remove(temp)
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
     async def list_files(self, db: AsyncSession):
         result = await db.execute(select(Document))
@@ -115,18 +118,19 @@ class RAGService:
         all_filenames = [f['filename'] for f in db_files]
 
         if not all_filenames:
-             return {"answer": "Chưa có tài liệu nào.", "sources": []}
+            return {"answer": "Chưa có tài liệu nào.", "sources": []}
 
         router_res = self.llm.invoke(f"""
             Question: "{query}"
             Files: {all_filenames}
             Return python list of relevant filenames.
         """)
-        
+
         try:
             relevant_files = ast.literal_eval(router_res.content.strip())
-            if not isinstance(relevant_files, list): relevant_files = all_filenames
-        except:
+            if not isinstance(relevant_files, list) or not relevant_files:
+                relevant_files = all_filenames
+        except (ValueError, SyntaxError):
             relevant_files = all_filenames
 
         retriever = self.vector_db.as_retriever(
@@ -149,8 +153,9 @@ class RAGService:
             "answer": res["answer"],
             "sources": sources,
             "topic": topic,
-            "topic_changed": changed
+            "topic_changed": changed,
         }
+
     async def reset_database(self, db: AsyncSession):
         """Xóa sạch sành sanh SQL và Vector DB"""
         

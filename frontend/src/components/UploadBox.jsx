@@ -2,7 +2,9 @@ import { useState, useRef } from "react";
 import axios from "axios";
 import { Upload, FileText, X, CheckCircle, Loader2, AlertCircle } from "lucide-react";
 
-const API_INGEST_URL = "http://localhost:8000/api/v1/rag/ingest";
+const API_BASE =
+  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1/rag";
+const API_INGEST_URL = `${API_BASE}/ingest`;
 
 export default function UploadBox({ onUploadSuccess, onError }) {
   const [file, setFile] = useState(null);
@@ -49,23 +51,23 @@ export default function UploadBox({ onUploadSuccess, onError }) {
     const formData = new FormData();
     formData.append("file", file);
 
+    const uploadedFileName = file.name;
+
     try {
       await axios.post(API_INGEST_URL, formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      
-      setStatus("success");
-      setFile(null); 
-      
-      if (onUploadSuccess) onUploadSuccess(file.name);
 
-      setTimeout(() => setStatus("idle"), 3000); 
+      setStatus("success");
+      setFile(null);
+
+      if (onUploadSuccess) onUploadSuccess(uploadedFileName);
+
+      setTimeout(() => setStatus("idle"), 3000);
     } catch (error) {
-      console.error(error);
+      console.error("Lỗi upload file:", error);
       setStatus("error");
       if (onError) onError("Lỗi khi tải file lên server.");
-    } finally {
-      setIsUploading(false); 
     }
   };
   

@@ -6,10 +6,12 @@ from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
 from src.api.rag import router as rag_router
 from src.config import app_configs, settings
+from src.database import init_db
 
 
 @asynccontextmanager
 async def lifespan(_application: FastAPI) -> AsyncGenerator:
+    await init_db()
     yield
 
 
