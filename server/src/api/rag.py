@@ -11,7 +11,10 @@ from src.models.rag import (
     DeleteResponse,
     IngestResponse,
     ListFilesResponse,
+    SummarizeResponse,
 )
+
+ALLOWED_EXTENSIONS = (".pdf", ".txt", ".md")
 from src.services.rag_service import RAGService
 
 router = APIRouter()
@@ -28,10 +31,10 @@ async def ingest_pdf(
     db: AsyncSession = Depends(get_db),
 ):
     filename = (file.filename or "").lower()
-    if not filename.endswith(".pdf") and file.content_type != "application/pdf":
+    if not filename.endswith(ALLOWED_EXTENSIONS) and file.content_type != "application/pdf":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Chỉ hỗ trợ định dạng file PDF.",
+            detail="Chỉ hỗ trợ định dạng file .pdf, .txt hoặc .md.",
         )
     return await service.ingest_file(file, db)
 
@@ -58,7 +61,9 @@ async def chat_document(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Câu hỏi không được để trống.",
         )
-    result = await service.chat(query, db, history=request.history)
+    result = await service.chat(
+        query, db, history=request.history, selected_files=request.selected_files
+    )
     return ChatResponse(
         answer=result["answer"],
         sources=result["sources"],
@@ -81,13 +86,30 @@ async def chat_document_stream(
             detail="Câu hỏi không được để trống.",
         )
     return StreamingResponse(
-        service.chat_stream(query, db, history=request.history),
+        service.chat_stream(
+            query, db, history=request.history, selected_files=request.selected_files
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/summarize/{doc_id}", response_model=SummarizeResponse)
+async def summarize_document(
+    doc_id: str,
+    service: RAGService = Depends(get_rag_service),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await service.summarize_file(doc_id, db)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Không tìm thấy tài liệu {doc_id}.",
+        )
+    return SummarizeResponse(**result)
 
 
 @router.delete("/files/{doc_id}", response_model=DeleteResponse)

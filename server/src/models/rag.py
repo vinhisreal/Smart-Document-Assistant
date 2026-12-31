@@ -17,6 +17,7 @@ class SourceCitation(BaseModel):
 class ChatRequest(BaseModel):
     query: str
     history: List[ChatMessage] = []
+    selected_files: List[str] = []
 
 
 class ChatResponse(BaseModel):
@@ -42,3 +43,9 @@ class IngestResponse(BaseModel):
 
 class DeleteResponse(BaseModel):
     message: str
+
+
+class SummarizeResponse(BaseModel):
+    id: str
+    filename: str
+    summary: str

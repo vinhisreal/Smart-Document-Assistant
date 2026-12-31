@@ -7,7 +7,7 @@ from typing import AsyncGenerator
 
 from fastapi import UploadFile
 from langchain_classic.chains.combine_documents import create_stuff_documents_chain
-from langchain_community.document_loaders import PyPDFLoader
+from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_community.vectorstores import FAISS
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -64,7 +64,11 @@ class RAGService:
             shutil.copyfileobj(file.file, f)
 
         try:
-            loader = PyPDFLoader(temp_path)
+            ext = os.path.splitext(safe_filename)[1].lower()
+            if ext == ".pdf":
+                loader = PyPDFLoader(temp_path)
+            else:
+                loader = TextLoader(temp_path, encoding="utf-8", autodetect_encoding=True)
             docs = loader.load()
             splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
             splits = splitter.split_documents(docs)
@@ -179,7 +183,11 @@ class RAGService:
         return sources, citations
 
     async def _prepare_retrieval(
-        self, query: str, history: list | None, db: AsyncSession
+        self,
+        query: str,
+        history: list | None,
+        db: AsyncSession,
+        selected_files: list[str] | None = None,
     ) -> dict:
         """Run topic classification, query rewriting, file routing, and FAISS retrieval."""
         history_text = self._format_history(history)
@@ -197,18 +205,22 @@ class RAGService:
         if not all_filenames:
             return {"empty": True}
 
-        router_res = await self.llm.ainvoke(f"""
-            Question: "{standalone_query}"
-            Files: {all_filenames}
-            Return python list of relevant filenames.
-        """)
+        scoped_files = [f for f in (selected_files or []) if f in all_filenames]
+        if scoped_files:
+            relevant_files = scoped_files
+        else:
+            router_res = await self.llm.ainvoke(f"""
+                Question: "{standalone_query}"
+                Files: {all_filenames}
+                Return python list of relevant filenames.
+            """)
 
-        try:
-            relevant_files = ast.literal_eval(router_res.content.strip())
-            if not isinstance(relevant_files, list) or not relevant_files:
+            try:
+                relevant_files = ast.literal_eval(router_res.content.strip())
+                if not isinstance(relevant_files, list) or not relevant_files:
+                    relevant_files = all_filenames
+            except (ValueError, SyntaxError):
                 relevant_files = all_filenames
-        except (ValueError, SyntaxError):
-            relevant_files = all_filenames
 
         retriever = self.vector_db.as_retriever(
             search_kwargs={
@@ -231,8 +243,14 @@ class RAGService:
             "standalone_query": standalone_query,
         }
 
-    async def chat(self, query: str, db: AsyncSession, history: list | None = None):
-        prepared = await self._prepare_retrieval(query, history, db)
+    async def chat(
+        self,
+        query: str,
+        db: AsyncSession,
+        history: list | None = None,
+        selected_files: list[str] | None = None,
+    ):
+        prepared = await self._prepare_retrieval(query, history, db, selected_files)
         if prepared["empty"]:
             return {"answer": "Chưa có tài liệu nào.", "sources": [], "citations": []}
 
@@ -251,10 +269,14 @@ class RAGService:
         }
 
     async def chat_stream(
-        self, query: str, db: AsyncSession, history: list | None = None
+        self,
+        query: str,
+        db: AsyncSession,
+        history: list | None = None,
+        selected_files: list[str] | None = None,
     ) -> AsyncGenerator[str, None]:
         """Stream answer tokens and source citations as Server-Sent Events."""
-        prepared = await self._prepare_retrieval(query, history, db)
+        prepared = await self._prepare_retrieval(query, history, db, selected_files)
         if prepared["empty"]:
             yield f"data: {json.dumps({'type': 'token', 'content': 'Chưa có tài liệu nào.'}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
@@ -271,6 +293,38 @@ class RAGService:
                 yield f"data: {json.dumps({'type': 'token', 'content': chunk}, ensure_ascii=False)}\n\n"
 
         yield f"data: {json.dumps({'type': 'done'})}\n\n"
+
+    async def summarize_file(self, doc_id: str, db: AsyncSession) -> dict | None:
+        """Summarize a specific document by collecting its chunks from FAISS."""
+        result = await db.execute(select(Document).where(Document.id == doc_id))
+        doc = result.scalar_one_or_none()
+        if not doc:
+            return None
+
+        docstore = self.vector_db.docstore._dict
+        chunks = [
+            v.page_content
+            for v in docstore.values()
+            if v.metadata.get("source") == doc_id
+        ]
+        if not chunks:
+            return {
+                "id": doc.id,
+                "filename": doc.filename,
+                "summary": "Tài liệu này chưa có nội dung văn bản để tóm tắt.",
+            }
+
+        combined_text = "\n\n".join(chunks[:12])
+        res = await self.llm.ainvoke(f"""
+            Hãy tóm tắt ngắn gọn, rõ ràng bằng tiếng Việt các ý chính và điểm quan trọng của tài liệu "{doc.filename}" dưới đây (trình bày dạng gạch đầu dòng):
+
+            {combined_text}
+        """)
+        return {
+            "id": doc.id,
+            "filename": doc.filename,
+            "summary": res.content.strip(),
+        }
 
     async def reset_database(self, db: AsyncSession):
         """Xóa sạch sành sanh SQL và Vector DB"""
