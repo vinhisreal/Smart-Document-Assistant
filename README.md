@@ -62,30 +62,30 @@ I designed and prototyped an **AI-powered Knowledge Assistant** using **RAG (Ret
 - Node.js 18 or higher.
 - Google Gemini API Key (Get it for free at [Google AI Studio](https://aistudio.google.com/)).
 ### 2. Configuration (.env)
-Create a .env file in the root directory of the project (same level as the src folder). You can copy the content below for Backend:
+Create a `.env` file inside the `server/` directory (you can copy from `server/.env.example`):
 ```bash
-  # --- SERVER CONFIGURATION ---
-  ENVIRONMENT=LOCAL
-  # Allow Frontend to call API (CORS) - Add your frontend URL here
-  CORS_ORIGINS=["http://localhost:3000"]
-  CORS_HEADERS=["*"]
+# --- SERVER CONFIGURATION ---
+ENVIRONMENT=LOCAL
+# Allow Frontend to call API (CORS) - Vite default port is 5173
+CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173"]
+CORS_HEADERS=["*"]
 
-  # --- DATABASE (SQLite Async) ---
-  # No installation required, file will be created automatically
-  DATABASE_URL=sqlite:///./rag_app.db
-  DATABASE_ASYNC_URL=sqlite+aiosqlite:///./rag_app.db
+# --- DATABASE (SQLite Async) ---
+# No installation required, file will be created automatically
+DATABASE_URL=sqlite:///./rag_app.db
+DATABASE_ASYNC_URL=sqlite+aiosqlite:///./rag_app.db
 
-  # --- AI KEYS ---
-  # Replace with your actual Google API Key
-  GOOGLE_API_KEY=
+# --- AI KEYS ---
+# Replace with your actual Google API Key
+GOOGLE_API_KEY=
 ```
 
-### 2. Backend Setup
+### 3. Backend Setup
 
 ```bash
 # Clone the repository
-git clone [https://github.com/vinhisreal/DocuBot.git]
-cd DocuBot
+git clone https://github.com/vinhisreal/Smart-Document-Assistant.git
+cd Smart-Document-Assistant
 
 # Create a virtual environment (Recommended)
 python -m venv venv
@@ -99,14 +99,15 @@ source venv/bin/activate
 # Install dependencies
 pip install -r requirements.txt
 
-# Configure environment variables (See Configuration section below)
+# Configure environment variables (copy server/.env.example to server/.env and add your GOOGLE_API_KEY)
 
 # Run the Server
+cd server
 uvicorn src.main:app --reload
 ```
 The backend server will start at: http://127.0.0.1:8000
 
-### 3. Frontend Setup
+### 4. Frontend Setup
 Open a new terminal (keep the backend terminal running):
 ```bash
 # Navigate to frontend directory
