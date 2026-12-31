@@ -1,21 +1,57 @@
 import { useState, useRef } from "react";
 import axios from "axios";
-import { Upload, FileText, X, CheckCircle, Loader2, AlertCircle } from "lucide-react";
+import {
+  Upload,
+  FileText,
+  X,
+  CheckCircle,
+  Loader2,
+  AlertCircle,
+} from "lucide-react";
 
 const API_BASE =
   import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1/rag";
 const API_INGEST_URL = `${API_BASE}/ingest`;
+const ALLOWED_EXTENSIONS = [".pdf", ".txt", ".md"];
+
+const isAllowedFile = (file) => {
+  const name = (file?.name || "").toLowerCase();
+  return (
+    ALLOWED_EXTENSIONS.some((ext) => name.endsWith(ext)) ||
+    file?.type === "application/pdf"
+  );
+};
 
 export default function UploadBox({ onUploadSuccess, onError }) {
-  const [file, setFile] = useState(null);
-  const [status, setStatus] = useState("idle"); 
+  const [files, setFiles] = useState([]);
+  const [status, setStatus] = useState("idle");
+  const [progressText, setProgressText] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef(null);
 
-  const handleFileChange = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      setFile(e.target.files[0]);
+  const addSelectedFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    const valid = incoming.filter(isAllowedFile);
+    const invalidCount = incoming.length - valid.length;
+
+    if (invalidCount > 0 && onError) {
+      onError("Một số file bị bỏ qua. Chỉ hỗ trợ .pdf, .txt hoặc .md!");
+    }
+
+    if (valid.length > 0) {
+      setFiles((prev) => {
+        const existingNames = new Set(prev.map((f) => f.name));
+        const uniqueNew = valid.filter((f) => !existingNames.has(f.name));
+        return [...prev, ...uniqueNew];
+      });
       setStatus("idle");
+    }
+  };
+
+  const handleFileChange = (e) => {
+    if (e.target.files && e.target.files.length > 0) {
+      addSelectedFiles(e.target.files);
+      e.target.value = "";
     }
   };
 
@@ -33,48 +69,54 @@ export default function UploadBox({ onUploadSuccess, onError }) {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const droppedFile = e.dataTransfer.files[0];
-      if (droppedFile.type === "application/pdf") {
-        setFile(droppedFile);
-        setStatus("idle");
-      } else {
-        if (onError) onError("Vui lòng chỉ chọn file PDF!");
-      }
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      addSelectedFiles(e.dataTransfer.files);
     }
   };
 
   const handleUpload = async () => {
-    if (!file) return;
+    if (files.length === 0) return;
 
     setStatus("uploading");
-    const formData = new FormData();
-    formData.append("file", file);
-
-    const uploadedFileName = file.name;
+    const uploadedNames = [];
 
     try {
-      await axios.post(API_INGEST_URL, formData, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
+      for (let i = 0; i < files.length; i += 1) {
+        const currentFile = files[i];
+        setProgressText(`Đang xử lý ${i + 1}/${files.length}...`);
+
+        const formData = new FormData();
+        formData.append("file", currentFile);
+
+        await axios.post(API_INGEST_URL, formData, {
+          headers: { "Content-Type": "multipart/form-data" },
+        });
+        uploadedNames.push(currentFile.name);
+      }
 
       setStatus("success");
-      setFile(null);
+      setFiles([]);
+      setProgressText("");
 
-      if (onUploadSuccess) onUploadSuccess(uploadedFileName);
-
+      if (onUploadSuccess) onUploadSuccess(uploadedNames);
       setTimeout(() => setStatus("idle"), 3000);
     } catch (error) {
       console.error("Lỗi upload file:", error);
       setStatus("error");
+      setProgressText("");
       if (onError) onError("Lỗi khi tải file lên server.");
     }
   };
-  
+
   const isUploading = status === "uploading";
 
-  const clearFile = () => {
-    setFile(null);
+  const removeFile = (name) => {
+    setFiles((prev) => prev.filter((f) => f.name !== name));
+    setStatus("idle");
+  };
+
+  const clearAllFiles = () => {
+    setFiles([]);
     setStatus("idle");
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
@@ -84,14 +126,15 @@ export default function UploadBox({ onUploadSuccess, onError }) {
       <input
         ref={fileInputRef}
         type="file"
-        accept="application/pdf"
+        multiple
+        accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
         onChange={handleFileChange}
         className="hidden"
       />
 
-      {!file && status !== "success" && (
+      {files.length === 0 && status !== "success" && (
         <div
-          className={`border-2 border-dashed rounded-xl p-6 flex flex-col items-center justify-center cursor-pointer transition-all duration-200 ${
+          className={`border-2 border-dashed rounded-xl p-5 flex flex-col items-center justify-center cursor-pointer transition-all duration-200 ${
             dragActive
               ? "border-blue-500 bg-blue-500/10"
               : "border-gray-700 hover:border-gray-500 hover:bg-[#282A2C]"
@@ -102,40 +145,69 @@ export default function UploadBox({ onUploadSuccess, onError }) {
           onDrop={handleDrop}
           onClick={() => fileInputRef.current?.click()}
         >
-          <div className="bg-[#1E1F20] p-3 rounded-full mb-3 shadow-md">
-            <Upload size={20} className="text-blue-400" />
+          <div className="bg-[#1E1F20] p-3 rounded-full mb-2 shadow-md">
+            <Upload size={18} className="text-blue-400" />
           </div>
-          <p className="text-sm font-medium text-gray-300">Tải lên PDF</p>
-          <p className="text-[10px] text-gray-500 mt-1">Kéo thả hoặc click</p>
+          <p className="text-sm font-medium text-gray-300">Tải lên tài liệu</p>
+          <p className="text-[10px] text-gray-500 mt-1 text-center">
+            Hỗ trợ nhiều file (.pdf, .txt, .md)
+          </p>
         </div>
       )}
 
-      {file && status !== "success" && (
+      {files.length > 0 && status !== "success" && (
         <div className="bg-[#282A2C] rounded-xl p-3 border border-gray-700 animate-in fade-in slide-in-from-bottom-2">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-3 overflow-hidden">
-              <div className="bg-red-500/20 p-2 rounded-lg">
-                <FileText size={18} className="text-red-400" />
-              </div>
-              <div className="flex flex-col min-w-0">
-                <span className="text-sm font-medium text-gray-200 truncate max-w-[140px]">
-                  {file.name}
-                </span>
-                <span className="text-[10px] text-gray-500">
-                  {(file.size / 1024 / 1024).toFixed(2)} MB
-                </span>
-              </div>
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-semibold text-gray-300">
+              Đã chọn {files.length} file
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isUploading}
+                className="text-[10px] text-blue-400 hover:text-blue-300 px-1.5 py-0.5 rounded hover:bg-gray-700/60"
+              >
+                + Thêm
+              </button>
+              <button
+                type="button"
+                onClick={clearAllFiles}
+                disabled={isUploading}
+                className="text-gray-500 hover:text-white p-1 rounded-full hover:bg-gray-700 transition"
+                title="Xóa danh sách chọn"
+              >
+                <X size={14} />
+              </button>
             </div>
-            <button
-              onClick={clearFile}
-              disabled={isUploading}
-              className="text-gray-500 hover:text-white p-1 rounded-full hover:bg-gray-700 transition"
-            >
-              <X size={16} />
-            </button>
+          </div>
+
+          <div className="max-h-28 overflow-y-auto space-y-1.5 mb-3 pr-1">
+            {files.map((file) => (
+              <div
+                key={file.name}
+                className="flex items-center justify-between bg-[#1E1F20] px-2 py-1.5 rounded-lg"
+              >
+                <div className="flex items-center gap-2 overflow-hidden">
+                  <FileText size={14} className="text-red-400 flex-shrink-0" />
+                  <span className="text-xs text-gray-200 truncate max-w-[130px]">
+                    {file.name}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeFile(file.name)}
+                  disabled={isUploading}
+                  className="text-gray-500 hover:text-white p-0.5 rounded"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
           </div>
 
           <button
+            type="button"
             onClick={handleUpload}
             disabled={isUploading}
             className={`w-full py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-all ${
@@ -146,17 +218,18 @@ export default function UploadBox({ onUploadSuccess, onError }) {
           >
             {isUploading ? (
               <>
-                <Loader2 size={16} className="animate-spin" /> Đang xử lý...
+                <Loader2 size={16} className="animate-spin" />{" "}
+                {progressText || "Đang xử lý..."}
               </>
             ) : (
-              "Bắt đầu học"
+              `Bắt đầu học (${files.length})`
             )}
           </button>
-          
+
           {status === "error" && (
-             <div className="mt-2 text-xs text-red-400 flex items-center gap-1 justify-center">
-                <AlertCircle size={12}/> Lỗi upload
-             </div>
+            <div className="mt-2 text-xs text-red-400 flex items-center gap-1 justify-center">
+              <AlertCircle size={12} /> Lỗi upload
+            </div>
           )}
         </div>
       )}
@@ -166,6 +239,7 @@ export default function UploadBox({ onUploadSuccess, onError }) {
           <CheckCircle size={32} className="text-green-400 mb-2" />
           <p className="text-sm font-semibold text-green-400">Hoàn tất!</p>
           <button
+            type="button"
             onClick={() => setStatus("idle")}
             className="mt-3 text-xs text-gray-400 hover:text-white underline"
           >
