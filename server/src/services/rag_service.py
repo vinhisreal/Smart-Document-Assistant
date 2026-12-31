@@ -1,23 +1,23 @@
+import ast
+import json
 import os
 import shutil
 import uuid
-import ast 
-from fastapi import UploadFile
+from typing import AsyncGenerator
 
+from fastapi import UploadFile
+from langchain_classic.chains.combine_documents import create_stuff_documents_chain
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_community.vectorstores import FAISS
+from langchain_core.prompts import ChatPromptTemplate
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.vectorstores import FAISS
-
-from langchain_classic.chains import create_retrieval_chain
-from langchain_classic.chains.combine_documents import create_stuff_documents_chain
-from langchain_core.prompts import ChatPromptTemplate
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
-from src.models.document import Document 
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+from src.models.document import Document
 FAISS_INDEX_PATH = "faiss_index"
 
 class RAGService:
@@ -40,10 +40,17 @@ class RAGService:
         self.last_topic = None
 
         prompt = ChatPromptTemplate.from_template("""
-            Bạn là trợ lý AI chuyên nghiệp. Hãy trả lời câu hỏi dựa trên ngữ cảnh sau:
+            Bạn là trợ lý AI chuyên nghiệp. Hãy trả lời câu hỏi dựa trên ngữ cảnh tài liệu và lịch sử hội thoại sau.
+            Nếu thông tin không có trong ngữ cảnh, hãy nói rõ là không tìm thấy trong tài liệu.
+
+            <chat_history>
+            {chat_history}
+            </chat_history>
+
             <context>
             {context}
             </context>
+
             Câu hỏi: {input}
         """)
         self.document_chain = create_stuff_documents_chain(self.llm, prompt)
@@ -106,22 +113,92 @@ class RAGService:
 
         return f"Deleted document {doc_id}"
 
-    async def chat(self, query: str, db: AsyncSession):
-        topic = self.llm.invoke(f"""
-            Classify topic (1 word only): "{query}"
-        """).content.strip().lower()
+    @staticmethod
+    def _format_history(history: list | None, limit: int = 8) -> str:
+        """Format recent conversation turns into readable text for prompt context."""
+        if not history:
+            return "Không có lịch sử trước đó."
 
-        changed = (topic != self.last_topic)
+        lines = []
+        for msg in history[-limit:]:
+            role = getattr(msg, "role", None) or msg.get("role", "user")
+            text = getattr(msg, "text", None) or msg.get("text", "")
+            label = "Người dùng" if role == "user" else "Trợ lý"
+            if text.strip():
+                lines.append(f"{label}: {text.strip()}")
+        return "\n".join(lines) if lines else "Không có lịch sử trước đó."
+
+    async def _contextualize_query(self, query: str, history_text: str) -> str:
+        """Rewrite follow-up questions into standalone queries using recent history."""
+        if history_text == "Không có lịch sử trước đó.":
+            return query
+
+        res = await self.llm.ainvoke(f"""
+            Dựa trên lịch sử hội thoại dưới đây, hãy viết lại câu hỏi mới nhất thành một câu hỏi độc lập, rõ nghĩa bằng tiếng Việt (giữ nguyên ý định, không trả lời câu hỏi). Nếu câu hỏi đã rõ nghĩa, giữ nguyên.
+
+            Lịch sử:
+            {history_text}
+
+            Câu hỏi mới nhất: "{query}"
+            Chỉ trả về câu hỏi đã viết lại:
+        """)
+        rewritten = res.content.strip().strip('"')
+        return rewritten or query
+
+    @staticmethod
+    def _extract_citations(docs: list) -> tuple[list[str], list[dict]]:
+        """Extract unique source filenames and page-level snippet citations."""
+        sources: list[str] = []
+        seen_sources: set[str] = set()
+        citations: list[dict] = []
+        seen_citations: set[tuple[str, int | None]] = set()
+
+        for doc in docs:
+            filename = doc.metadata.get("original_name")
+            if not filename:
+                continue
+
+            if filename not in seen_sources:
+                seen_sources.add(filename)
+                sources.append(filename)
+
+            raw_page = doc.metadata.get("page")
+            page = raw_page + 1 if isinstance(raw_page, int) else None
+            key = (filename, page)
+            if key not in seen_citations:
+                seen_citations.add(key)
+                snippet = " ".join(doc.page_content.split())
+                if len(snippet) > 240:
+                    snippet = f"{snippet[:240]}..."
+                citations.append({
+                    "filename": filename,
+                    "page": page,
+                    "snippet": snippet,
+                })
+
+        return sources, citations
+
+    async def _prepare_retrieval(
+        self, query: str, history: list | None, db: AsyncSession
+    ) -> dict:
+        """Run topic classification, query rewriting, file routing, and FAISS retrieval."""
+        history_text = self._format_history(history)
+        standalone_query = await self._contextualize_query(query, history_text)
+
+        topic_res = await self.llm.ainvoke(f"""
+            Classify topic (1 word only): "{standalone_query}"
+        """)
+        topic = topic_res.content.strip().lower()
+        changed = topic != self.last_topic
         self.last_topic = topic
 
         db_files = await self.list_files(db)
-        all_filenames = [f['filename'] for f in db_files]
-
+        all_filenames = [f["filename"] for f in db_files]
         if not all_filenames:
-            return {"answer": "Chưa có tài liệu nào.", "sources": []}
+            return {"empty": True}
 
-        router_res = self.llm.invoke(f"""
-            Question: "{query}"
+        router_res = await self.llm.ainvoke(f"""
+            Question: "{standalone_query}"
             Files: {all_filenames}
             Return python list of relevant filenames.
         """)
@@ -136,25 +213,64 @@ class RAGService:
         retriever = self.vector_db.as_retriever(
             search_kwargs={
                 "k": 5,
-                "fetch_k": 50, 
-                "filter": lambda metadata: metadata.get("original_name") in relevant_files
+                "fetch_k": 50,
+                "filter": lambda metadata: metadata.get("original_name") in relevant_files,
             }
         )
+        docs = retriever.invoke(standalone_query)
+        sources, citations = self._extract_citations(docs)
 
-        chain = create_retrieval_chain(retriever, self.document_chain)
-        res = chain.invoke({"input": query})
+        return {
+            "empty": False,
+            "docs": docs,
+            "sources": sources,
+            "citations": citations,
+            "topic": topic,
+            "topic_changed": changed,
+            "history_text": history_text,
+            "standalone_query": standalone_query,
+        }
 
-        sources = list({
-            d.metadata.get("original_name")
-            for d in res.get("context", [])
+    async def chat(self, query: str, db: AsyncSession, history: list | None = None):
+        prepared = await self._prepare_retrieval(query, history, db)
+        if prepared["empty"]:
+            return {"answer": "Chưa có tài liệu nào.", "sources": [], "citations": []}
+
+        answer = await self.document_chain.ainvoke({
+            "input": query,
+            "context": prepared["docs"],
+            "chat_history": prepared["history_text"],
         })
 
         return {
-            "answer": res["answer"],
-            "sources": sources,
-            "topic": topic,
-            "topic_changed": changed,
+            "answer": answer,
+            "sources": prepared["sources"],
+            "citations": prepared["citations"],
+            "topic": prepared["topic"],
+            "topic_changed": prepared["topic_changed"],
         }
+
+    async def chat_stream(
+        self, query: str, db: AsyncSession, history: list | None = None
+    ) -> AsyncGenerator[str, None]:
+        """Stream answer tokens and source citations as Server-Sent Events."""
+        prepared = await self._prepare_retrieval(query, history, db)
+        if prepared["empty"]:
+            yield f"data: {json.dumps({'type': 'token', 'content': 'Chưa có tài liệu nào.'}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+            return
+
+        yield f"data: {json.dumps({'type': 'sources', 'sources': prepared['sources'], 'citations': prepared['citations']}, ensure_ascii=False)}\n\n"
+
+        async for chunk in self.document_chain.astream({
+            "input": query,
+            "context": prepared["docs"],
+            "chat_history": prepared["history_text"],
+        }):
+            if chunk:
+                yield f"data: {json.dumps({'type': 'token', 'content': chunk}, ensure_ascii=False)}\n\n"
+
+        yield f"data: {json.dumps({'type': 'done'})}\n\n"
 
     async def reset_database(self, db: AsyncSession):
         """Xóa sạch sành sanh SQL và Vector DB"""

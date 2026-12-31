@@ -1,12 +1,28 @@
+from typing import List, Literal
+
 from pydantic import BaseModel
-from typing import List
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str
+
+
+class SourceCitation(BaseModel):
+    filename: str
+    page: int | None = None
+    snippet: str
+
 
 class ChatRequest(BaseModel):
     query: str
+    history: List[ChatMessage] = []
+
 
 class ChatResponse(BaseModel):
     answer: str
     sources: List[str] = []
+    citations: List[SourceCitation] = []
     topic: str | None = None
     topic_changed: bool | None = None
 

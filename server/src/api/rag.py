@@ -1,6 +1,7 @@
 from functools import lru_cache
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database import get_db
@@ -57,12 +58,35 @@ async def chat_document(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Câu hỏi không được để trống.",
         )
-    result = await service.chat(query, db)
+    result = await service.chat(query, db, history=request.history)
     return ChatResponse(
         answer=result["answer"],
         sources=result["sources"],
+        citations=result.get("citations", []),
         topic=result.get("topic"),
         topic_changed=result.get("topic_changed"),
+    )
+
+
+@router.post("/chat/stream")
+async def chat_document_stream(
+    request: ChatRequest,
+    service: RAGService = Depends(get_rag_service),
+    db: AsyncSession = Depends(get_db),
+):
+    query = request.query.strip()
+    if not query:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Câu hỏi không được để trống.",
+        )
+    return StreamingResponse(
+        service.chat_stream(query, db, history=request.history),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
